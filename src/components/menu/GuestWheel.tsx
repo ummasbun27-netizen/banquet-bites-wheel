@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowLeft, FerrisWheel, LoaderCircle, RotateCw } from "lucide-react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { Button } from "@/components/ui/button";
@@ -10,7 +10,7 @@ import {
 } from "@/lib/wheel-geometry";
 import {
   confetti, giftSound, loadSoundSetting, missSound, setSoundSetting, stopConfetti,
-  tickSound, unlockAudio, vibrate, winSound,
+  startSound, subscribeAudioAvailability, tickSound, unlockAudio, vibrate, winSound,
 } from "@/lib/wheel-fx";
 
 const RIM_LIGHTS = Array.from({ length: 24 }, (_, j) => j);
@@ -60,6 +60,22 @@ export function GuestWheel({ open, onOpenChange }: { open: boolean; onOpenChange
   const [glow, setGlow] = useState(false);
   const [gift, setGift] = useState(false);
   const [sound, setSound] = useState(true);
+  const [audioAvailable, setAudioAvailable] = useState<boolean | null>(null);
+  const audible = sound && audioAvailable !== false;
+  const unlockDialogAudio = useCallback((node: HTMLDivElement | null) => {
+    if (!node) return;
+    const unlock = () => {
+      unlockAudio();
+      node.removeEventListener("pointerdown", unlock, true);
+      node.removeEventListener("touchend", unlock, true);
+    };
+    node.addEventListener("pointerdown", unlock, { capture: true });
+    node.addEventListener("touchend", unlock, { capture: true });
+    return () => {
+      node.removeEventListener("pointerdown", unlock, true);
+      node.removeEventListener("touchend", unlock, true);
+    };
+  }, []);
   const [order, setOrder] = useState<number[]>([]);
   const frame = useRef<number | null>(null);
   const spinning = useRef(false);
@@ -69,6 +85,7 @@ export function GuestWheel({ open, onOpenChange }: { open: boolean; onOpenChange
   const revealTimer = useRef<number | null>(null);
   const pin = useRef<HTMLDivElement>(null);
   const confettiCanvas = useRef<HTMLCanvasElement>(null);
+  useEffect(() => subscribeAudioAvailability(setAudioAvailable), []);
   useEffect(() => {
     if (open) { setCount(spinCount()); setSaved(loadPrizes()); setSound(loadSoundSetting()); }
     else stopConfetti();
@@ -134,21 +151,23 @@ export function GuestWheel({ open, onOpenChange }: { open: boolean; onOpenChange
   }
 
   function toggleSound() {
-    const on = !sound;
+    const on = !audible;
     setSound(on);
     setSoundSetting(on);
-    if (on) { unlockAudio(); tickSound(0.5); }
+    unlockAudio();
+    if (on) tickSound(0.5);
   }
 
   async function spin() {
     if (!settings || spinning.current || full) return;
     spinning.current = true;
     // Create/resume audio inside the tap so phones allow the sounds.
-    unlockAudio(); vibrate(15);
+    unlockAudio(); startSound(); vibrate(15);
     setBusy(true); closeResult(); setCode(null);
     try {
       // The server counts spins per device; the saved count only drives the button text.
       const response = await fetch("/api/public/wheel-spin", { method: "POST" });
+      unlockAudio();
       const result: { index?: number; code?: string | null; used?: number; error?: string } = await response.json().catch(() => ({}));
       if (response.status === 429 && result.error === "device_limit") {
         saveCount(settings.max_spins); setCount(settings.max_spins);
@@ -192,11 +211,11 @@ export function GuestWheel({ open, onOpenChange }: { open: boolean; onOpenChange
   return <Dialog.Root open={open} onOpenChange={onOpenChange}>
     <Dialog.Portal>
       <Dialog.Overlay className="fixed inset-0 z-50 bg-overlay" />
-      <Dialog.Content aria-describedby={undefined} className="fixed inset-0 z-50 mx-auto flex max-w-lg flex-col overflow-y-auto bg-background text-foreground outline-none">
+      <Dialog.Content ref={unlockDialogAudio} aria-describedby={undefined} className="fixed inset-0 z-50 mx-auto flex max-w-lg flex-col overflow-y-auto bg-background text-foreground outline-none">
         <div className="flex shrink-0 items-center px-4 pt-3">
           <Dialog.Close asChild><Button variant="ghost" size="icon" aria-label="Back to menu" title="Back to menu"><ArrowLeft className="size-5" /></Button></Dialog.Close>
-          <button type="button" onClick={toggleSound} aria-label="Sound" aria-pressed={sound} title={sound ? "Sound on" : "Sound off"} className="ml-auto flex size-[42px] items-center justify-center rounded-full border border-border bg-card text-xl">
-            <span aria-hidden>{sound ? "🔊" : "🔇"}</span>
+          <button type="button" onClick={toggleSound} aria-label="Sound" aria-pressed={audible} title={audioAvailable === false ? "Sound unavailable" : sound ? "Sound on" : "Sound off"} className="ml-auto flex size-[42px] items-center justify-center rounded-full border border-border bg-card text-xl">
+            <span aria-hidden>{audible ? "🔊" : "🔇"}</span>
           </button>
         </div>
         <header className="px-4 pb-2 text-center">

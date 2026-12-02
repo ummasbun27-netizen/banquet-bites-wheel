@@ -5,8 +5,22 @@
 type AudioCtor = typeof AudioContext;
 
 let ctx: AudioContext | null = null;
+let master: GainNode | null = null;
+let available: boolean | null = null;
+const availabilityListeners = new Set<(available: boolean | null) => void>();
 let soundOn = true;
 const SOUND_KEY = "carksnd";
+
+function reportAvailability() {
+  available = ctx?.state === "running";
+  availabilityListeners.forEach((listener) => listener(available));
+}
+
+export function subscribeAudioAvailability(listener: (available: boolean | null) => void) {
+  availabilityListeners.add(listener);
+  listener(available);
+  return () => { availabilityListeners.delete(listener); };
+}
 
 export function loadSoundSetting() {
   try { soundOn = localStorage.getItem(SOUND_KEY) !== "0"; } catch { /* storage may be blocked */ }
@@ -21,20 +35,43 @@ export function setSoundSetting(on: boolean) {
 /** Create or resume the AudioContext; call from a user gesture (the SPIN tap). */
 export function unlockAudio() {
   try {
+    const session = (navigator as Navigator & { audioSession?: { type: string } }).audioSession;
+    if (session) session.type = "playback";
+  } catch { /* older Safari may reject the session type */ }
+  try {
     if (!ctx) {
       const w = window as unknown as { AudioContext?: AudioCtor; webkitAudioContext?: AudioCtor };
       const C = w.AudioContext ?? w.webkitAudioContext;
-      if (C) ctx = new C();
+      if (C) {
+        const a = new C();
+        const gain = a.createGain(), compressor = a.createDynamicsCompressor();
+        gain.gain.value = 0.9;
+        gain.connect(compressor); compressor.connect(a.destination);
+        ctx = a; master = gain;
+        a.addEventListener("statechange", reportAvailability);
+      }
     }
-    if (ctx && ctx.state === "suspended") void ctx.resume();
+    const a = ctx;
+    if (a && a.state !== "running") {
+      void a.resume().then(reportAvailability).catch(reportAvailability);
+      // Start in the gesture, not after the resume promise: classic iOS unlock.
+      const source = a.createBufferSource();
+      source.buffer = a.createBuffer(1, 1, a.sampleRate);
+      source.connect(master ?? a.destination);
+      source.onended = () => source.disconnect();
+      source.start(0);
+    }
   } catch { /* audio not available */ }
+  reportAvailability();
   return ctx;
 }
 
 function tone(f: number, t0: number, d: number, type: OscillatorType = "sine", vol = 0.15, f2?: number) {
   const a = ctx;
   if (!a || !soundOn) return;
-  try {
+  const schedule = () => {
+    if (a.state !== "running" || !soundOn || !master) return;
+    try {
     const o = a.createOscillator(), g = a.createGain(), t = a.currentTime + t0;
     o.type = type;
     o.frequency.setValueAtTime(f, t);
@@ -42,9 +79,17 @@ function tone(f: number, t0: number, d: number, type: OscillatorType = "sine", v
     g.gain.setValueAtTime(0.0001, t);
     g.gain.exponentialRampToValueAtTime(vol, t + 0.01);
     g.gain.exponentialRampToValueAtTime(0.0001, t + d);
-    o.connect(g); g.connect(a.destination);
+    o.connect(g); g.connect(master);
+    o.onended = () => { o.disconnect(); g.disconnect(); };
     o.start(t); o.stop(t + d + 0.02);
-  } catch { /* ignore */ }
+    } catch { /* ignore */ }
+  };
+  if (a.state === "running") schedule();
+  else {
+    try {
+      void a.resume().then(() => { reportAvailability(); schedule(); }).catch(reportAvailability);
+    } catch { reportAvailability(); }
+  }
 }
 
 export function vibrate(pattern: number | number[]) {
@@ -53,11 +98,15 @@ export function vibrate(pattern: number | number[]) {
 
 /** Short click; `speed` 0..1 raises pitch and volume. */
 export function tickSound(speed: number) {
-  tone(1500 - 300 * speed, 0, 0.035, "square", 0.05 + 0.04 * speed, 700);
+  tone(1500 - 300 * speed, 0, 0.035, "square", 0.07 + 0.05 * speed, 700);
   vibrate(8);
 }
+/** Immediate tap confirmation, before the spin request returns. */
+export function startSound() {
+  tone(900, 0, 0.08, "triangle", 0.12, 300);
+}
 export function winSound() {
-  [523, 659, 784, 1047, 1319].forEach((f, i) => tone(f, i * 0.11, 0.35, "triangle", 0.18));
+  [523, 659, 784, 1047, 1319].forEach((f, i) => tone(f, i * 0.11, 0.35, "triangle", 0.25));
   tone(1568, 0.6, 0.7, "sine", 0.15);
   vibrate([60, 40, 60, 40, 160]);
 }

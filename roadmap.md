@@ -1,4 +1,7 @@
 # Yönetim paneli
+## Wheel audio
+- [x] Improve mobile audio unlocking, availability feedback, and immediate spin confirmation; tests and automatic build pass, browser audio verified with simulated responses (draft wheel settings unavailable; physical phones not tested).
+
 - [x] Uygulamanın tüm yazılarını İngilizceye çevirme ve menü gizleme alanı dahil kontrol etme
 - [x] Kalıcı menü ve kategori yönetimi
 - [x] E-posta, hesap veya şifre gerektirmeyen yönetim paneli
